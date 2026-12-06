@@ -5,3 +5,5 @@ scikit-learn==1.8.0
 joblib>=1.4
 filelock>=3.16
 pytest>=8
+
+reportlab>=4.2,<5
