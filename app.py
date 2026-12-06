@@ -93,3 +93,105 @@ def inputs(prefix, bench=False):
     if missing: st.warning('Dataset is missing on this server. Select Upload CSV/JSON or Synthetic demo.')
     a,b=st.columns(2); limit=a.number_input('Maximum records',1,20000,2000,key=prefix+'limit'); workers=b.slider('Workers',2 if bench else 1,4,2 if bench else 1,key=prefix+'workers')
     return file,int(limit),workers,missing
+
+alerts=queue()
+if page=='Overview':
+    st.header('Operations overview'); summary(alerts); criteria(); st.subheader('Highest priority records'); table(sorted(alerts,key=lambda a:-a['analysis']['score'])[:30])
+elif page=='Detection':
+    st.header('Threat detection'); st.caption('Analyze network flows or event records and inspect the results here.')
+    file,limit,workers,missing=inputs('detect')
+    if st.button('Analyze alerts',type='primary',disabled=file is None or missing):
+        try:
+            with st.spinner('Preparing and analyzing records...'):
+                items,errors=prepare(read(file,limit))
+                if not items: raise ValueError('No valid records')
+                result=process(items,workers); merge(result)
+                st.session_state['last_ids']=list(dict.fromkeys(a['alert_id'] for a in result)); st.session_state['last_count']=len(result); st.session_state['last_errors']=errors
+            st.success('Analysis completed and saved.')
+        except Exception as e: st.error(str(e))
+    if 'last_ids' in st.session_state:
+        ids=set(st.session_state['last_ids']); batch=[a for a in queue() if a['alert_id'] in ids]
+        st.subheader('Latest analysis'); st.caption(f"{st.session_state['last_count']} processed rows · {len(batch)} unique stored records")
+        summary(batch); criteria(); table(batch)
+        if batch:
+            selected=st.selectbox('Inspect a record',[a['alert_id'] for a in sorted(batch,key=lambda a:-a['analysis']['score'])]); details(next(a for a in batch if a['alert_id']==selected))
+            if st.button('Prepare PDF report', key='analysis_prepare'):
+                st.session_state['analysis_pdf'] = (json.dumps(batch,sort_keys=True), build_pdf(batch, 'Latest analysis'))
+            saved = st.session_state.get('analysis_pdf')
+            if saved and saved[0] == json.dumps(batch,sort_keys=True):
+                st.download_button('Download PDF Report',saved[1],'SOC_Sentinel_analysis.pdf','application/pdf',key='analysis_download')
+        if st.session_state['last_errors']: st.dataframe(st.session_state['last_errors'])
+elif page=='Investigation':
+    st.header('Analyst investigation'); criteria()
+    a,b,c=st.columns(3); tiers=a.multiselect('Priority',TIERS,default=TIERS); status=b.selectbox('Status',['All','New','In Review','Escalated','Closed']); search=c.text_input('Search ID or description').lower()
+    filtered=[a for a in alerts if a['analysis']['priority'] in tiers and (status=='All' or a['case_status']==status) and search in (a['alert_id']+' '+a['description']).lower()]; filtered.sort(key=lambda a:-a['analysis']['score']); table(filtered)
+    if filtered:
+        aid=st.selectbox('Investigate record',[a['alert_id'] for a in filtered]); a=next(a for a in filtered if a['alert_id']==aid); details(a)
+        with st.form('review_'+aid):
+            analyst=st.text_input('Analyst','Student analyst'); options=['New','In Review','Escalated','Closed']; decision=st.selectbox('Decision',options,index=options.index(a['case_status'])); notes=st.text_area('Notes',a['analyst_notes']); submitted=st.form_submit_button('Save review',type='primary')
+        if submitted: review(aid,decision,notes,analyst); st.rerun()
+        if st.button('Prepare PDF report', key='investigation_prepare'):
+            st.session_state['investigation_pdf'] = (json.dumps(filtered,sort_keys=True), build_pdf(filtered, 'Filtered investigation records'))
+        saved = st.session_state.get('investigation_pdf')
+        if saved and saved[0] == json.dumps(filtered,sort_keys=True):
+            st.download_button('Download PDF Report',saved[1],'SOC_Sentinel_investigation.pdf','application/pdf',key='investigation_download')
+elif page=='MITRE ATT&CK':
+    st.header('Technique mapping'); rows=[dict(alert=a['alert_id'],**m) for a in alerts for m in a['analysis']['mitre']]; a,b=st.columns(2); a.metric('Candidate mappings',len(rows)); b.metric('Records without mapping',sum(not a['analysis']['mitre'] for a in alerts)); st.info('Mappings require explicit supporting evidence. Flow predictions and attack labels alone do not establish a technique.')
+    if rows:
+        st.dataframe(pd.DataFrame(rows),hide_index=True)
+    else:
+        st.caption('No candidate mappings yet.')
+elif page=='Datasets':
+    st.header('Dataset and training'); st.caption('UNSW-NB15 · supervised binary classification')
+    for name,path in [('Training',TRAIN),('Testing',TEST)]:
+        st.subheader(name)
+        if not path.exists(): st.warning(f'{path.name} is missing on this server.'); continue
+        d=pd.read_csv(path); a,b=st.columns(2); a.metric('Rows',f'{len(d):,}'); b.metric('Columns',len(d.columns)); st.bar_chart(d.label.value_counts().rename(index={0:'Normal',1:'Malicious'})); st.dataframe(d.head(10),hide_index=True)
+    st.write('Random Forest and Logistic Regression. ID, label and attack_cat excluded. Training split: 80% fit, 20% validation; separate test file.')
+    if st.button('Retrain both models',disabled=not (TRAIN.exists() and TEST.exists())):
+        try:
+            with st.spinner('Training models...'): train()
+            st.success('Models saved on this server.')
+        except Exception as e: st.error(str(e))
+elif page=='Model performance':
+    st.header('Model evaluation'); metrics=load(ROOT/'models/metrics.json',{}); split=st.radio('Evaluation split',['test','validation'],horizontal=True); rows=[]
+    for name,m in metrics.items():
+        r=m[split]; rows.append({'Model':name,'Accuracy':r['report']['accuracy'],'Attack F1':r['report']['1']['f1-score']})
+    if rows:
+        st.bar_chart(pd.DataFrame(rows).set_index('Model')); cols=st.columns(len(rows))
+        for col,(name,m) in zip(cols,metrics.items()):
+            with col:
+                r=m[split]; st.subheader(name); st.metric('Accuracy',f"{r['report']['accuracy']:.2%}"); st.metric('Attack F1',f"{r['report']['1']['f1-score']:.3f}"); st.write('Confusion matrix'); st.dataframe(pd.DataFrame(r['confusion'],index=['Actual normal','Actual attack'],columns=['Predicted normal','Predicted attack'])); st.caption(f"Average precision: {r['average_precision']:.3f}"); st.dataframe(pd.DataFrame(r['report']).T)
+    else: st.info('Train the models first.')
+elif page=='Benchmark':
+    st.header('Parallel processing benchmark'); file,limit,workers,missing=inputs('bench',True)
+    if st.button('Run benchmark',type='primary',disabled=file is None or missing):
+        try:
+            with st.spinner('Measuring three runs...'):
+                items,errors=prepare(read(file,limit))
+                if not items: raise ValueError('No valid records')
+                st.session_state['benchmark']=benchmark(items,workers)
+        except Exception as e: st.error(str(e))
+    if 'benchmark' in st.session_state:
+        b=st.session_state['benchmark']; cols=st.columns(4); cols[0].metric('Sequential',f"{b['sequential_seconds']:.3f} s"); cols[1].metric('Parallel',f"{b['parallel_seconds']:.3f} s"); cols[2].metric('Speedup',f"{b['speedup']:.2f}×"); cols[3].metric('Efficiency',f"{b['efficiency']:.1%}"); st.bar_chart(pd.Series({'Sequential':b['sequential_seconds'],'Parallel':b['parallel_seconds']}).rename('Seconds')); st.caption('Median of three runs. Includes worker startup; excludes shared model inference and file writes.')
+        st.subheader('Benchmark interpretation')
+        if b['speedup'] > 1:
+            st.success(f"Parallel processing was {b['speedup']:.2f} times faster in this run.")
+        elif b['speedup'] < 1:
+            st.info(f"Sequential processing was {1/b['speedup']:.2f} times faster in this run. Worker startup and data transfer overhead may outweigh the benefit for lightweight workloads.")
+        else:
+            st.info('Both methods took the same time.')
+        if b['equivalent']:
+            st.success('Both methods produced equivalent results.')
+        else:
+            st.error('The outputs differ. Investigate before relying on the comparison.')
+        st.subheader('Processing throughput')
+        left,right=st.columns(2)
+        left.metric('Sequential records / second',f"{b['sequential_alerts_per_second']:,.1f}")
+        right.metric('Parallel records / second',f"{b['parallel_alerts_per_second']:,.1f}")
+        st.bar_chart(pd.Series({'Sequential':b['sequential_alerts_per_second'],'Parallel':b['parallel_alerts_per_second']}).rename('Records per second'))
+        st.subheader('Experiment configuration')
+        st.dataframe(pd.DataFrame([('Records processed',str(b['records'])),('Parallel workers',str(b['workers'])),('Logical CPUs',str(b['logical_cpus'])),('Processor',str(b['cpu'])),('Speedup (sequential / parallel)',f"{b['speedup']:.4f}x"),('Efficiency (speedup / workers)',f"{b['efficiency']:.2%}")],columns=['Parameter','Value']),hide_index=True,use_container_width=True)
+        with st.expander('Advanced benchmark data (JSON)',expanded=False):
+            st.json(b,expanded=False)
+st.divider(); st.caption('SOC Sentinel | Academic prototype · Local JSON storage · Cloud storage is not durable · No external AI API')
