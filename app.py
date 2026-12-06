@@ -55,8 +55,16 @@ def details(a):
     cols[0].metric('Risk score',f"{z['score']:.2f}/100"); cols[1].metric('Priority',z['priority']); cols[2].metric('AI malicious probability','Not evaluated' if p is None else f'{p:.1%}')
     st.caption('Risk contributions (weighted points)')
     st.dataframe(pd.DataFrame([{'Factor':k.title(),'Input':c[k],'Weight':w,'Points':round(c[k]*w,2)} for k,w in [('severity',.35),('confidence',.30),('asset',.20),('context',.15)]]),hide_index=True)
-    st.write('**Rule evidence**'); st.dataframe(pd.DataFrame(z['rules']),hide_index=True) if z['rules'] else st.caption('No rule matched.')
-    st.write('**MITRE candidates**'); st.dataframe(pd.DataFrame(z['mitre']),hide_index=True) if z['mitre'] else st.caption('No supported mapping.')
+    st.write('**Rule evidence**')
+    if z['rules']:
+        st.dataframe(pd.DataFrame(z['rules']),hide_index=True)
+    else:
+        st.caption('No rule matched.')
+    st.write('**MITRE candidates**')
+    if z['mitre']:
+        st.dataframe(pd.DataFrame(z['mitre']),hide_index=True)
+    else:
+        st.caption('No supported mapping.')
     with st.expander('Original input and complete analysis'): st.json(a)
 
 def criteria():
@@ -108,7 +116,11 @@ elif page=='Investigation':
         if submitted: review(aid,decision,notes,analyst); st.rerun()
         st.download_button('Export filtered records',json.dumps(filtered,indent=2),'alerts.json','application/json')
 elif page=='MITRE ATT&CK':
-    st.header('Technique mapping'); rows=[dict(alert=a['alert_id'],**m) for a in alerts for m in a['analysis']['mitre']]; a,b=st.columns(2); a.metric('Candidate mappings',len(rows)); b.metric('Records without mapping',sum(not a['analysis']['mitre'] for a in alerts)); st.info('Mappings require explicit supporting evidence. Flow predictions and attack labels alone do not establish a technique.'); st.dataframe(pd.DataFrame(rows),hide_index=True) if rows else st.caption('No candidate mappings yet.')
+    st.header('Technique mapping'); rows=[dict(alert=a['alert_id'],**m) for a in alerts for m in a['analysis']['mitre']]; a,b=st.columns(2); a.metric('Candidate mappings',len(rows)); b.metric('Records without mapping',sum(not a['analysis']['mitre'] for a in alerts)); st.info('Mappings require explicit supporting evidence. Flow predictions and attack labels alone do not establish a technique.')
+    if rows:
+        st.dataframe(pd.DataFrame(rows),hide_index=True)
+    else:
+        st.caption('No candidate mappings yet.')
 elif page=='Datasets':
     st.header('Dataset and training'); st.caption('UNSW-NB15 · supervised binary classification')
     for name,path in [('Training',TRAIN),('Testing',TEST)]:
