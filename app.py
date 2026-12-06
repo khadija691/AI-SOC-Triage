@@ -65,7 +65,18 @@ def details(a):
         st.dataframe(pd.DataFrame(z['mitre']),hide_index=True)
     else:
         st.caption('No supported mapping.')
-    with st.expander('Original input and complete analysis'): st.json(a)
+    st.subheader('Network and event details')
+    raw = a.get('raw_record', {})
+    def display(value):
+        return 'Not available' if value is None or value == '' or value == '-' else str(value)
+    cols = st.columns(3)
+    for i, (label, value) in enumerate([('Protocol', raw.get('proto')), ('Source packets', raw.get('spkts')), ('Destination packets', raw.get('dpkts')), ('Source bytes', raw.get('sbytes')), ('Destination bytes', raw.get('dbytes')), ('Dataset label', {0:'Normal',1:'Malicious'}.get(a.get('label'), 'Not available'))]):
+        cols[i % 3].metric(label, display(value))
+    st.caption('Dataset label is ground truth, not the AI prediction. Missing values are not inferred.')
+    fields = [('Alert ID',a.get('alert_id')),('Source',a.get('source')),('Event type',a.get('event_type')),('Service',raw.get('service')),('Duration (seconds)',raw.get('dur')),('Packet rate',raw.get('rate')),('Source IP',a.get('src_ip')),('Destination IP',a.get('dest_ip')),('Timestamp',a.get('timestamp')),('User',a.get('user')),('Host',a.get('host')),('Status',a.get('case_status'))]
+    st.dataframe(pd.DataFrame([(k,display(v)) for k,v in fields],columns=['Field','Value']),hide_index=True,use_container_width=True)
+    with st.expander('Advanced technical details (JSON)', expanded=False):
+        st.json(a, expanded=False)
 
 def criteria():
     with st.expander('How risk scoring works'):
@@ -153,5 +164,25 @@ elif page=='Benchmark':
                 st.session_state['benchmark']=benchmark(items,workers)
         except Exception as e: st.error(str(e))
     if 'benchmark' in st.session_state:
-        b=st.session_state['benchmark']; cols=st.columns(4); cols[0].metric('Sequential',f"{b['sequential_seconds']:.3f} s"); cols[1].metric('Parallel',f"{b['parallel_seconds']:.3f} s"); cols[2].metric('Speedup',f"{b['speedup']:.2f}×"); cols[3].metric('Efficiency',f"{b['efficiency']:.1%}"); st.bar_chart(pd.Series({'Sequential':b['sequential_seconds'],'Parallel':b['parallel_seconds']}).rename('Seconds')); st.write('Equivalent results:',b['equivalent']); st.caption('Median of three runs. Includes worker startup; excludes shared model inference and file writes.'); st.json(b)
+        b=st.session_state['benchmark']; cols=st.columns(4); cols[0].metric('Sequential',f"{b['sequential_seconds']:.3f} s"); cols[1].metric('Parallel',f"{b['parallel_seconds']:.3f} s"); cols[2].metric('Speedup',f"{b['speedup']:.2f}×"); cols[3].metric('Efficiency',f"{b['efficiency']:.1%}"); st.bar_chart(pd.Series({'Sequential':b['sequential_seconds'],'Parallel':b['parallel_seconds']}).rename('Seconds')); st.caption('Median of three runs. Includes worker startup; excludes shared model inference and file writes.')
+        st.subheader('Benchmark interpretation')
+        if b['speedup'] > 1:
+            st.success(f"Parallel processing was {b['speedup']:.2f} times faster in this run.")
+        elif b['speedup'] < 1:
+            st.info(f"Sequential processing was {1/b['speedup']:.2f} times faster in this run. Worker startup and data transfer overhead may outweigh the benefit for lightweight workloads.")
+        else:
+            st.info('Both methods took the same time.')
+        if b['equivalent']:
+            st.success('Both methods produced equivalent results.')
+        else:
+            st.error('The outputs differ. Investigate before relying on the comparison.')
+        st.subheader('Processing throughput')
+        left,right=st.columns(2)
+        left.metric('Sequential records / second',f"{b['sequential_alerts_per_second']:,.1f}")
+        right.metric('Parallel records / second',f"{b['parallel_alerts_per_second']:,.1f}")
+        st.bar_chart(pd.Series({'Sequential':b['sequential_alerts_per_second'],'Parallel':b['parallel_alerts_per_second']}).rename('Records per second'))
+        st.subheader('Experiment configuration')
+        st.dataframe(pd.DataFrame([('Records processed',str(b['records'])),('Parallel workers',str(b['workers'])),('Logical CPUs',str(b['logical_cpus'])),('Processor',str(b['cpu'])),('Speedup (sequential / parallel)',f"{b['speedup']:.4f}x"),('Efficiency (speedup / workers)',f"{b['efficiency']:.2%}")],columns=['Parameter','Value']),hide_index=True,use_container_width=True)
+        with st.expander('Advanced benchmark data (JSON)',expanded=False):
+            st.json(b,expanded=False)
 st.divider(); st.caption('SOC Sentinel | Academic prototype · Local JSON storage · Cloud storage is not durable · No external AI API')
